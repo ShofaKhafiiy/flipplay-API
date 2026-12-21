@@ -43,8 +43,26 @@ The content is organized as follows:
 app/
   Http/
     Controllers/
+      Api/
+        AuthController.php
+        MediaController.php
+        UserCollectionController.php
+        UserController.php
       Controller.php
+    Middleware/
+      RoleMiddleware.php
+    Requests/
+      AttachMediaRequest.php
+      LoginRequest.php
+      RegisterRequest.php
+      StoreMediaRequest.php
+      StoreUserRequest.php
+      UpdateMediaRequest.php
+    Resources/
+      MediaResource.php
+      UserResource.php
   Models/
+    Media.php
     User.php
   Providers/
     AppServiceProvider.php
@@ -57,8 +75,10 @@ config/
   app.php
   auth.php
   cache.php
+  cors.php
   database.php
   filesystems.php
+  jwt.php
   logging.php
   mail.php
   queue.php
@@ -73,6 +93,9 @@ database/
     0001_01_01_000001_create_cache_table.php
     0001_01_01_000002_create_jobs_table.php
     2026_11_26_035244_create_personal_access_tokens_table.php
+    2026_11_26_040504_create_media_table.php
+    2026_11_26_040616_create_media_user_table.php
+    2026_12_05_154030_add_role_to_users_table.php
   seeders/
     DatabaseSeeder.php
   .gitignore
@@ -139,6 +162,330 @@ vite.config.js
 <files>
 This section contains the contents of the repository's files.
 
+<file path="app/Http/Controllers/Api/AuthController.php">
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\LoginRequest;
+use App\Http\Requests\RegisterRequest;
+use App\Http\Resources\UserResource;
+use App\Models\User;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Hash;
+use League\CommonMark\Extension\SmartPunct\Quote;
+
+class AuthController extends Controller
+{
+    public function register(RegisterRequest $request): JsonResponse
+    {
+        $user = User::create([
+            'name' => $request->name,
+            'email' => $request->email,
+            'password' => $request->password,
+            'role' => 'user',
+        ]);
+
+        return response()->Json([
+            'message' => 'User registered successfully',
+            'user' => new UserResource($user),
+        ], 201);
+    }
+
+
+    public function login(LoginRequest $request): JsonResponse
+    {
+        $credential = $request->only('email', 'password');
+
+        if (! $token = auth('api')->attempt($credential)) {
+            return response()->json([
+                'message' => 'Invalid email or password',
+            ], 401);
+        }
+
+        return response()->Json([
+            'message' => 'Login successfully',
+            'user' => new UserResource(auth("api")->user()),
+            'token' => $token,
+            'token_type' => 'bearer',
+            'expires_in' => auth("api")->factory()->getTTL() * 60
+        ]);
+    }
+
+    public function me(): JsonResponse
+    {
+        return response()->Json([
+            'user' => new UserResource(auth('api')->user()),
+        ]);
+    }
+
+    public function logout(): JsonResponse
+    {
+
+        auth('api')->logout();
+        return response()->Json([
+            'message' => 'Successfully logged out'
+        ]);
+    }
+}
+</file>
+
+<file path="app/Http/Controllers/Api/MediaController.php">
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreMediaRequest;
+use App\Http\Requests\UpdateMediaRequest;
+use App\Http\Resources\MediaResource;
+use App\Models\Media;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\Storage;
+
+class MediaController extends Controller
+{
+    /**
+     * Menampilkan daftar media dengan dukungan filter ?title=... dan ?type=...
+     */
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $query = Media::query();
+
+        if ($request->filled('title')) {
+            $keyword = $request->string('title')->trim();
+            $query->where('title', 'like', "%{$keyword}%");
+        }
+
+        if ($request->filled('type')) {
+            $query->where('type', $request->string('type'));
+        }
+
+        $media = $query->latest()->get();
+
+        return MediaResource::collection($media)->additional([
+            'message' => 'Daftar media FlipPlay berhasil diambil.',
+        ]);
+    }
+
+    /**
+     * Menambahkan media baru ke katalog FlipPlay.
+     */
+    public function store(StoreMediaRequest $request): JsonResponse
+    {
+
+        $data = $request->validated();
+
+        if ($request->hasFile('cover_image')) {
+            $data['cover_image'] = $request->file('cover_image')->store('covers', 'public');
+        }
+
+        $media = Media::create($data);
+
+        return (new MediaResource($media))
+            ->additional(['message' => 'Media berhasil ditambahkan ke FlipPlay.'])
+            ->response()
+            ->setStatusCode(201);
+    }
+
+    /**
+     * Menampilkan detail satu media beserta pengguna yang menyimpannya.
+     */
+    public function show(Media $media): MediaResource
+    {
+        $media->load('users');
+
+        return (new MediaResource($media))->additional([
+            'message' => 'Detail media berhasil diambil.',
+        ]);
+    }
+
+    /**
+     * Memperbarui data media yang sudah ada.
+     */
+    public function update(UpdateMediaRequest $request, Media $media): MediaResource
+    {
+
+        $data = $request->validated();
+
+        if ($request->hasFile('cover_image')) {
+            if ($media->cover_image && ! str_starts_with($media->cover_image, 'http')) {
+                Storage::disk('public')->delete($media->cover_image);
+            }
+            $data['cover_image'] = $request->file('cover_image')->store('covers', 'public');
+        }
+
+
+
+        $media->update($data);
+
+        return (new MediaResource($media))->additional([
+            'message' => 'Data media berhasil diperbarui.',
+        ]);
+    }
+
+    /**
+     * Menghapus media dari sistem.
+     */
+    public function destroy(Media $media): JsonResponse
+    {
+
+
+        if ($media->cover_image && ! str_starts_with($media->cover_image, 'http')) {
+            Storage::disk('public')->delete($media->cover_image);
+        }
+
+        $media->delete();
+
+        return response()->json([
+            'message' => 'Media berhasil dihapus dari FlipPlay.',
+        ]);
+    }
+}
+</file>
+
+<file path="app/Http/Controllers/Api/UserCollectionController.php">
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\AttachMediaRequest;
+use App\Http\Resources\UserResource;
+use App\Models\Media;
+use App\Models\User;
+use Illuminate\Http\JsonResponse;
+
+class UserCollectionController extends Controller
+{
+
+    private function ensureOwnerOrAdmin(User $user): ?JsonResponse
+    {
+        $authUser = auth('api')->user();
+
+        if (!$authUser || ($authUser->id !== $user->id && $authUser->role !== 'admin')) {
+            return response()->Json([
+                'message' => 'Forbidden. Anda hanya dapat mengakses koleksi sendiri'
+            ], 403);
+        }
+        return null;
+    }
+
+    /**
+     * Menampilkan koleksi media pribadi milik seorang pengguna.
+     */
+    public function index(User $user): UserResource |JsonResponse
+    {
+        if ($deny = $this->ensureOwnerOrAdmin($user)) {
+            return $deny;
+        }
+        $user->load('mediaCollection')->loadCount('mediaCollection');
+
+        return (new UserResource($user))->additional([
+            'message' => "Koleksi media milik {$user->name} berhasil diambil.",
+        ]);
+    }
+
+    /**
+     * Custom Action 1: Menambahkan media ke koleksi pribadi pengguna.
+     * Menolak dengan HTTP 409 jika media sudah ada di koleksi (ekuivalen User::addMedia).
+     */
+    public function store(AttachMediaRequest $request, User $user): JsonResponse
+
+    {
+        if ($deny = $this->ensureOwnerOrAdmin($user)) {
+            return $deny;
+        }
+
+        $mediaId = (int) $request->validated('media_id');
+
+        $alreadyExists = $user->mediaCollection()
+            ->where('media.id', $mediaId)
+            ->exists();
+
+        if ($alreadyExists) {
+            return response()->json([
+                'message' => 'Media ini sudah ada di dalam koleksi pengguna.',
+            ], 409);
+        }
+
+        $user->mediaCollection()->attach($mediaId);
+        $user->load('mediaCollection')->loadCount('mediaCollection');
+
+        return (new UserResource($user))
+            ->additional(['message' => 'Media berhasil ditambahkan ke koleksi pengguna.'])
+            ->response()
+            ->setStatusCode(201);
+    }
+
+    /**
+     * Custom Action 2: Menghapus media dari koleksi pribadi pengguna.
+     */
+    public function destroy(User $user, Media $media): JsonResponse
+    {
+        if ($deny = $this->ensureOwnerOrAdmin($user)) {
+            return $deny;
+        }
+
+        $detached = $user->mediaCollection()->detach($media->id);
+
+        if ($detached === 0) {
+            return response()->json([
+                'message' => 'Media tidak ditemukan di dalam koleksi pengguna ini.',
+            ], 404);
+        }
+
+        return response()->json([
+            'message' => 'Media berhasil dihapus dari koleksi pengguna.',
+        ]);
+    }
+}
+</file>
+
+<file path="app/Http/Controllers/Api/UserController.php">
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\StoreUserRequest;
+use App\Http\Resources\UserResource;
+use App\Models\User;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+
+class UserController extends Controller
+{
+    /**
+     * Menampilkan semua user beserta jumlah koleksinya.
+     */
+    public function index(): AnonymousResourceCollection
+    {
+        $users = User::withCount('mediaCollection')->latest()->get();
+
+        return UserResource::collection($users)->additional([
+            'message' => 'Daftar pengguna berhasil diambil.',
+        ]);
+    }
+
+    /**
+     * Membuat user baru (password otomatis di-hash oleh cast 'hashed' di model User).
+     */
+    public function store(StoreUserRequest $request): JsonResponse
+    {
+        $user = User::create($request->validated());
+
+        return (new UserResource($user))
+            ->additional(['message' => 'Pengguna baru berhasil dibuat.'])
+            ->response()
+            ->setStatusCode(201);
+    }
+}
+</file>
+
 <file path="app/Http/Controllers/Controller.php">
 <?php
 
@@ -150,37 +497,392 @@ abstract class Controller
 }
 </file>
 
-<file path="app/Models/User.php">
+<file path="app/Http/Middleware/RoleMiddleware.php">
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+class RoleMiddleware
+{
+    /**
+     * Handle an incoming request.
+     *
+     * @param  Closure(Request): (Response)  $next
+     */
+    public function handle(Request $request, Closure $next, string ...$roles): Response
+    {
+
+        $user = auth("api")->user();
+
+        if (! $user) {
+            return response()->Json([
+                'message' => "unauthenticated.",
+
+            ], 401);
+        }
+        if (! in_array($user->role, $roles, true)) {
+            return response()->Json([
+                'message' => 'Forbidden. Anda tidak memiliki akses ke fitur ini.',
+            ], 403);
+        }
+        return $next($request);
+    }
+}
+</file>
+
+<file path="app/Http/Requests/AttachMediaRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class AttachMediaRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    public function rules(): array
+    {
+        return [
+            'media_id' => ['required', 'integer', 'exists:media,id'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'media_id.required' => 'ID media wajib disertakan.',
+            'media_id.exists' => 'Media yang dipilih tidak ditemukan di katalog FlipPlay.',
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Requests/LoginRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Foundation\Http\FormRequest;
+
+class LoginRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, ValidationRule|array<mixed>|string>
+     */
+    public function rules(): array
+    {
+        return [
+            'email' => ['required', 'string', 'email'],
+            'password' => ['required', 'string'],
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Requests/RegisterRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Foundation\Http\FormRequest;
+
+class RegisterRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, ValidationRule|array<mixed>|string>
+     */
+    public function rules(): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
+            'password' => ['required', 'string', 'min:6'],
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Requests/StoreMediaRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+
+class StoreMediaRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    public function rules(): array
+    {
+        return [
+            'title' => ['required', 'string', 'max:255', 'unique:media,title'],
+            'type' => ['required', Rule::in(['Anime', 'Manga', 'Drama', 'Light Novel'])],
+            'format' => ['sometimes', 'string', 'max:50'],
+            'genre' => ['required', 'string', 'max:255'],
+            'year' => ['nullable', 'integer', 'min:1950', 'max:2100'],
+            'average_score' => ['nullable', 'integer', 'min:0', 'max:100'],
+            'episodes' => ['nullable', 'integer', 'min:1'],
+            'chapters' => ['nullable', 'integer', 'min:1'],
+            'cover_image' => ['nullable', 'image', 'max:2048', 'mimes:jpg,jpeg,png,webp'],
+            'site_url' => ['nullable', 'url', 'max:2048'],
+            'synopsis' => ['nullable', 'string'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'title.required' => 'Judul media wajib diisi.',
+            'title.unique' => 'Judul media sudah terdaftar di FlipPlay.',
+            'type.required' => 'Jenis media wajib dipilih (Anime, Manga, Drama, Light Novel).',
+            'type.in' => 'Jenis media harus salah satu dari: Anime, Manga, Drama, Light Novel.',
+            'genre.required' => 'Genre media wajib diisi.',
+            'cover_image.image' => 'Cover harus berupa file gambar.',
+            'cover_image.mimes' => 'Format gambar harus jpg, jpeg, png, atau webp.',
+            'cover_image.max' => 'Ukuran gambar maksimal 2MB.',
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Requests/StoreUserRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class StoreUserRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    public function rules(): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'password' => ['required', 'string', 'min:6'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'name.required' => 'Nama pengguna wajib diisi.',
+            'email.required' => 'Email wajib diisi.',
+            'email.email' => 'Format email tidak valid.',
+            'email.unique' => 'Email sudah terdaftar di sistem.',
+            'password.required' => 'Password wajib diisi.',
+            'password.min' => 'Password minimal 6 karakter.',
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Requests/UpdateMediaRequest.php">
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+
+class UpdateMediaRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true;
+    }
+
+    public function rules(): array
+    {
+        $mediaId = $this->route('media')?->id ?? $this->route('media');
+
+        return [
+            'title' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('media', 'title')->ignore($mediaId),
+            ],
+            'type' => ['sometimes', 'required', Rule::in(['Anime', 'Manga', 'Drama', 'Light Novel'])],
+            'format' => ['sometimes', 'string', 'max:50'],
+            'genre' => ['sometimes', 'required', 'string', 'max:255'],
+            'year' => ['nullable', 'integer', 'min:1950', 'max:2100'],
+            'average_score' => ['nullable', 'integer', 'min:0', 'max:100'],
+            'episodes' => ['nullable', 'integer', 'min:1'],
+            'chapters' => ['nullable', 'integer', 'min:1'],
+            'cover_image' => ['nullable', 'image', 'max:2048', 'mimes:jpg,jpeg,png,webp'],
+            'site_url' => ['nullable', 'url', 'max:2048'],
+            'synopsis' => ['nullable', 'string'],
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Resources/MediaResource.php">
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class MediaResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+
+
+        $coverUrl = null;
+        if ($this->cover_image) {
+            $coverUrl = str_starts_with($this->cover_image, 'http')
+                ? $this->cover_image
+                : asset('storage/' . $this->cover_image);
+        }
+
+        return [
+            'id' => $this->id,
+            'title' => $this->title,
+            'type' => $this->type,
+            'format' => $this->format,
+            'genre' => $this->genre,
+            'year' => $this->year,
+            'average_score' => $this->average_score,
+            'episodes' => $this->episodes,
+            'chapters' => $this->chapters,
+            'cover_image' => $this->cover_image,
+            'cover_image_url' => $coverUrl,
+            'site_url' => $this->site_url,
+            'synopsis' => $this->synopsis,
+            'saved_at' => $this->whenPivotLoaded('media_user', fn() => $this->pivot->created_at?->toISOString()),
+            'collected_by' => UserResource::collection($this->whenLoaded('users')),
+            'created_at' => $this->created_at?->toISOString(),
+            'updated_at' => $this->updated_at?->toISOString(),
+        ];
+    }
+}
+</file>
+
+<file path="app/Http/Resources/UserResource.php">
+<?php
+
+namespace App\Http\Resources;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+class UserResource extends JsonResource
+{
+    /**
+     * Transform the resource into an array.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(Request $request): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'email' => $this->email,
+            'role' => $this->role,
+            'collection_count' => $this->whenCounted('mediaCollection'),
+            'collection' => MediaResource::collection($this->whenLoaded('mediaCollection')),
+        ];
+    }
+}
+</file>
+
+<file path="app/Models/Media.php">
 <?php
 
 namespace App\Models;
 
-// use Illuminate\Contracts\Auth\MustVerifyEmail;
-use Database\Factories\UserFactory;
-use Illuminate\Database\Eloquent\Attributes\Fillable;
-use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Foundation\Auth\User as Authenticatable;
-use Illuminate\Notifications\Notifiable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
-#[Fillable(['name', 'email', 'password'])]
-#[Hidden(['password', 'remember_token'])]
-class User extends Authenticatable
+class Media extends Model
 {
-    /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
+    use HasFactory;
 
-    /**
-     * Get the attributes that should be cast.
-     *
-     * @return array<string, string>
-     */
+    protected $table = 'media';
+
+    protected $fillable = [
+        'title',
+        'type',
+        'format',
+        'genre',
+        'year',
+        'average_score',
+        'episodes',
+        'chapters',
+        'cover_image',
+        'site_url',
+        'synopsis',
+    ];
+
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
-            'password' => 'hashed',
+            'year' => 'integer',
+            'average_score' => 'integer',
+            'episodes' => 'integer',
+            'chapters' => 'integer',
         ];
+    }
+
+    /**
+     * Pengguna yang menyimpan media ini ke dalam koleksi pribadi mereka.
+     */
+    public function users(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'media_user')
+            ->withTimestamps();
     }
 }
 </file>
@@ -215,31 +917,6 @@ class AppServiceProvider extends ServiceProvider
 <file path="bootstrap/cache/.gitignore">
 *
 !.gitignore
-</file>
-
-<file path="bootstrap/app.php">
-<?php
-
-use Illuminate\Foundation\Application;
-use Illuminate\Foundation\Configuration\Exceptions;
-use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Request;
-
-return Application::configure(basePath: dirname(__DIR__))
-    ->withRouting(
-        web: __DIR__.'/../routes/web.php',
-        api: __DIR__.'/../routes/api.php',
-        commands: __DIR__.'/../routes/console.php',
-        health: '/up',
-    )
-    ->withMiddleware(function (Middleware $middleware): void {
-        //
-    })
-    ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->shouldRenderJsonWhen(
-            fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
-        );
-    })->create();
 </file>
 
 <file path="bootstrap/providers.php">
@@ -381,126 +1058,6 @@ return [
 ];
 </file>
 
-<file path="config/auth.php">
-<?php
-
-use App\Models\User;
-
-return [
-
-    /*
-    |--------------------------------------------------------------------------
-    | Authentication Defaults
-    |--------------------------------------------------------------------------
-    |
-    | This option defines the default authentication "guard" and password
-    | reset "broker" for your application. You may change these values
-    | as required, but they're a perfect start for most applications.
-    |
-    */
-
-    'defaults' => [
-        'guard' => env('AUTH_GUARD', 'web'),
-        'passwords' => env('AUTH_PASSWORD_BROKER', 'users'),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Authentication Guards
-    |--------------------------------------------------------------------------
-    |
-    | Next, you may define every authentication guard for your application.
-    | Of course, a great default configuration has been defined for you
-    | which utilizes session storage plus the Eloquent user provider.
-    |
-    | All authentication guards have a user provider, which defines how the
-    | users are actually retrieved out of your database or other storage
-    | system used by the application. Typically, Eloquent is utilized.
-    |
-    | Supported: "session"
-    |
-    */
-
-    'guards' => [
-        'web' => [
-            'driver' => 'session',
-            'provider' => 'users',
-        ],
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | User Providers
-    |--------------------------------------------------------------------------
-    |
-    | All authentication guards have a user provider, which defines how the
-    | users are actually retrieved out of your database or other storage
-    | system used by the application. Typically, Eloquent is utilized.
-    |
-    | If you have multiple user tables or models you may configure multiple
-    | providers to represent the model / table. These providers may then
-    | be assigned to any extra authentication guards you have defined.
-    |
-    | Supported: "database", "eloquent"
-    |
-    */
-
-    'providers' => [
-        'users' => [
-            'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL', User::class),
-        ],
-
-        // 'users' => [
-        //     'driver' => 'database',
-        //     'table' => 'users',
-        // ],
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Resetting Passwords
-    |--------------------------------------------------------------------------
-    |
-    | These configuration options specify the behavior of Laravel's password
-    | reset functionality, including the table utilized for token storage
-    | and the user provider that is invoked to actually retrieve users.
-    |
-    | The expiry time is the number of minutes that each reset token will be
-    | considered valid. This security feature keeps tokens short-lived so
-    | they have less time to be guessed. You may change this as needed.
-    |
-    | The throttle setting is the number of seconds a user must wait before
-    | generating more password reset tokens. This prevents the user from
-    | quickly generating a very large amount of password reset tokens.
-    |
-    */
-
-    'passwords' => [
-        'users' => [
-            'provider' => 'users',
-            'table' => env('AUTH_PASSWORD_RESET_TOKEN_TABLE', 'password_reset_tokens'),
-            'expire' => 60,
-            'throttle' => 60,
-        ],
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Password Confirmation Timeout
-    |--------------------------------------------------------------------------
-    |
-    | Here you may define the number of seconds before a password confirmation
-    | window expires and users are asked to re-enter their password via the
-    | confirmation screen. By default, the timeout lasts for three hours.
-    |
-    */
-
-    'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
-
-];
-</file>
-
 <file path="config/cache.php">
 <?php
 
@@ -636,6 +1193,48 @@ return [
     */
 
     'serializable_classes' => false,
+
+];
+</file>
+
+<file path="config/cors.php">
+<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Cross-Origin Resource Sharing (CORS) Configuration
+    |--------------------------------------------------------------------------
+    |
+    | Here you may configure your settings for cross-origin resource sharing
+    | or "CORS". This determines what cross-origin operations may execute
+    | in web browsers. You are free to adjust these settings as needed.
+    |
+    | To learn more: https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS
+    |
+    */
+
+    'paths' => ['api/*', 'storage/*'],
+
+    'allowed_methods' => ['*'],
+
+    'allowed_origins' => [
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+    ],
+
+    'allowed_origins_patterns' => [],
+
+    'allowed_headers' => ['*'],
+
+    'exposed_headers' => [],
+
+    'max_age' => 0,
+
+    'supports_credentials' => false,
 
 ];
 </file>
@@ -905,6 +1504,310 @@ return [
 
     'links' => [
         public_path('storage') => storage_path('app/public'),
+    ],
+
+];
+</file>
+
+<file path="config/jwt.php">
+<?php
+
+/*
+ * This file is part of jwt-auth.
+ *
+ * (c) Sean Tymon <tymon148@gmail.com>
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | JWT Authentication Secret
+    |--------------------------------------------------------------------------
+    |
+    | Don't forget to set this in your .env file, as it will be used to sign
+    | your tokens. A helper command is provided for this:
+    | `php artisan jwt:secret`
+    |
+    | Note: This will be used for Symmetric algorithms only (HMAC),
+    | since RSA and ECDSA use a private/public key combo (See below).
+    |
+    */
+
+    'secret' => env('JWT_SECRET'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | JWT Authentication Keys
+    |--------------------------------------------------------------------------
+    |
+    | The algorithm you are using, will determine whether your tokens are
+    | signed with a random string (defined in `JWT_SECRET`) or using the
+    | following public & private keys.
+    |
+    | Symmetric Algorithms:
+    | HS256, HS384 & HS512 will use `JWT_SECRET`.
+    |
+    | Asymmetric Algorithms:
+    | RS256, RS384 & RS512 / ES256, ES384 & ES512 will use the keys below.
+    |
+    */
+
+    'keys' => [
+
+        /*
+        |--------------------------------------------------------------------------
+        | Public Key
+        |--------------------------------------------------------------------------
+        |
+        | A path or resource to your public key.
+        |
+        | E.g. 'file://path/to/public/key'
+        |
+        */
+
+        'public' => env('JWT_PUBLIC_KEY'),
+
+        /*
+        |--------------------------------------------------------------------------
+        | Private Key
+        |--------------------------------------------------------------------------
+        |
+        | A path or resource to your private key.
+        |
+        | E.g. 'file://path/to/private/key'
+        |
+        */
+
+        'private' => env('JWT_PRIVATE_KEY'),
+
+        /*
+        |--------------------------------------------------------------------------
+        | Passphrase
+        |--------------------------------------------------------------------------
+        |
+        | The passphrase for your private key. Can be null if none set.
+        |
+        */
+
+        'passphrase' => env('JWT_PASSPHRASE'),
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | JWT time to live
+    |--------------------------------------------------------------------------
+    |
+    | Specify the length of time (in minutes) that the token will be valid for.
+    | Defaults to 1 hour.
+    |
+    | You can also set this to null, to yield a never expiring token.
+    | Some people may want this behaviour for e.g. a mobile app.
+    | This is not particularly recommended, so make sure you have appropriate
+    | systems in place to revoke the token if necessary.
+    | Notice: If you set this to null you should remove 'exp' element from 'required_claims' list.
+    |
+    */
+
+    'ttl' => env('JWT_TTL', 60),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Refresh time to live
+    |--------------------------------------------------------------------------
+    |
+    | Specify the length of time (in minutes) that the token can be refreshed
+    | within. I.E. The user can refresh their token within a 2 week window of
+    | the original token being created until they must re-authenticate.
+    | Defaults to 2 weeks.
+    |
+    | You can also set this to null, to yield an infinite refresh time.
+    | Some may want this instead of never expiring tokens for e.g. a mobile app.
+    | This is not particularly recommended, so make sure you have appropriate
+    | systems in place to revoke the token if necessary.
+    |
+    */
+
+    'refresh_ttl' => env('JWT_REFRESH_TTL', 20160),
+
+    /*
+    |--------------------------------------------------------------------------
+    | JWT hashing algorithm
+    |--------------------------------------------------------------------------
+    |
+    | Specify the hashing algorithm that will be used to sign the token.
+    |
+    */
+
+    'algo' => env('JWT_ALGO', Tymon\JWTAuth\Providers\JWT\Provider::ALGO_HS256),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Required Claims
+    |--------------------------------------------------------------------------
+    |
+    | Specify the required claims that must exist in any token.
+    | A TokenInvalidException will be thrown if any of these claims are not
+    | present in the payload.
+    |
+    */
+
+    'required_claims' => [
+        'iss',
+        'iat',
+        'exp',
+        'nbf',
+        'sub',
+        'jti',
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Persistent Claims
+    |--------------------------------------------------------------------------
+    |
+    | Specify the claim keys to be persisted when refreshing a token.
+    | `sub` and `iat` will automatically be persisted, in
+    | addition to the these claims.
+    |
+    | Note: If a claim does not exist then it will be ignored.
+    |
+    */
+
+    'persistent_claims' => [
+        // 'foo',
+        // 'bar',
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Lock Subject
+    |--------------------------------------------------------------------------
+    |
+    | This will determine whether a `prv` claim is automatically added to
+    | the token. The purpose of this is to ensure that if you have multiple
+    | authentication models e.g. `App\User` & `App\OtherPerson`, then we
+    | should prevent one authentication request from impersonating another,
+    | if 2 tokens happen to have the same id across the 2 different models.
+    |
+    | Under specific circumstances, you may want to disable this behaviour
+    | e.g. if you only have one authentication model, then you would save
+    | a little on token size.
+    |
+    */
+
+    'lock_subject' => true,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Leeway
+    |--------------------------------------------------------------------------
+    |
+    | This property gives the jwt timestamp claims some "leeway".
+    | Meaning that if you have any unavoidable slight clock skew on
+    | any of your servers then this will afford you some level of cushioning.
+    |
+    | This applies to the claims `iat`, `nbf` and `exp`.
+    |
+    | Specify in seconds - only if you know you need it.
+    |
+    */
+
+    'leeway' => env('JWT_LEEWAY', 0),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Blacklist Enabled
+    |--------------------------------------------------------------------------
+    |
+    | In order to invalidate tokens, you must have the blacklist enabled.
+    | If you do not want or need this functionality, then set this to false.
+    |
+    */
+
+    'blacklist_enabled' => env('JWT_BLACKLIST_ENABLED', true),
+
+    /*
+    | -------------------------------------------------------------------------
+    | Blacklist Grace Period
+    | -------------------------------------------------------------------------
+    |
+    | When multiple concurrent requests are made with the same JWT,
+    | it is possible that some of them fail, due to token regeneration
+    | on every request.
+    |
+    | Set grace period in seconds to prevent parallel request failure.
+    |
+    */
+
+    'blacklist_grace_period' => env('JWT_BLACKLIST_GRACE_PERIOD', 0),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Cookies encryption
+    |--------------------------------------------------------------------------
+    |
+    | By default Laravel encrypt cookies for security reason.
+    | If you decide to not decrypt cookies, you will have to configure Laravel
+    | to not encrypt your cookie token by adding its name into the $except
+    | array available in the middleware "EncryptCookies" provided by Laravel.
+    | see https://laravel.com/docs/master/responses#cookies-and-encryption
+    | for details.
+    |
+    | Set it to true if you want to decrypt cookies.
+    |
+    */
+
+    'decrypt_cookies' => false,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Providers
+    |--------------------------------------------------------------------------
+    |
+    | Specify the various providers used throughout the package.
+    |
+    */
+
+    'providers' => [
+
+        /*
+        |--------------------------------------------------------------------------
+        | JWT Provider
+        |--------------------------------------------------------------------------
+        |
+        | Specify the provider that is used to create and decode the tokens.
+        |
+        */
+
+        'jwt' => Tymon\JWTAuth\Providers\JWT\Lcobucci::class,
+
+        /*
+        |--------------------------------------------------------------------------
+        | Authentication Provider
+        |--------------------------------------------------------------------------
+        |
+        | Specify the provider that is used to authenticate users.
+        |
+        */
+
+        'auth' => Tymon\JWTAuth\Providers\Auth\Illuminate::class,
+
+        /*
+        |--------------------------------------------------------------------------
+        | Storage Provider
+        |--------------------------------------------------------------------------
+        |
+        | Specify the provider that is used to store tokens in the blacklist.
+        |
+        */
+
+        'storage' => Tymon\JWTAuth\Providers\Storage\Illuminate::class,
+
     ],
 
 ];
@@ -1909,32 +2812,108 @@ return new class extends Migration
 };
 </file>
 
-<file path="database/seeders/DatabaseSeeder.php">
+<file path="database/migrations/2026_11_26_040504_create_media_table.php">
 <?php
 
-namespace Database\Seeders;
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 
-use App\Models\User;
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
-use Illuminate\Database\Seeder;
-
-class DatabaseSeeder extends Seeder
+return new class extends Migration
 {
-    use WithoutModelEvents;
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('media', function (Blueprint $table) {
+            $table->id();
+            $table->string('title')->unique();
+            $table->enum('type', ['Anime', 'Manga', 'Drama', 'Light Novel']);
+            $table->string('format')->default('TV'); // TV, Movie, Manga, Novel, dll.
+            $table->string('genre');
+            $table->unsignedSmallInteger('year')->nullable();
+            $table->unsignedTinyInteger('average_score')->nullable();
+            $table->unsignedInteger('episodes')->nullable();
+            $table->unsignedInteger('chapters')->nullable();
+            $table->string('cover_image')->nullable();
+            $table->string('site_url')->nullable();
+            $table->text('synopsis')->nullable();
+            $table->timestamps();
+        });
+    }
 
     /**
-     * Seed the application's database.
+     * Reverse the migrations.
      */
-    public function run(): void
+    public function down(): void
     {
-        // User::factory(10)->create();
-
-        User::factory()->create([
-            'name' => 'Test User',
-            'email' => 'test@example.com',
-        ]);
+        Schema::dropIfExists('media');
     }
-}
+};
+</file>
+
+<file path="database/migrations/2026_11_26_040616_create_media_user_table.php">
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('media_user', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
+            $table->foreignId('media_id')->constrained('media')->cascadeOnDelete();
+            $table->timestamps();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('media_user');
+    }
+};
+</file>
+
+<file path="database/migrations/2026_12_05_154030_add_role_to_users_table.php">
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::table('users', function (Blueprint $table) {
+            $table->enum('role', ['user', 'admin'])->default('user')->after('email');
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::table('users', function (Blueprint $table) {
+            $table->dropColumn('role');
+        });
+    }
+};
 </file>
 
 <file path="database/.gitignore">
@@ -2237,17 +3216,6 @@ Disallow:
         @endif
     </body>
 </html>
-</file>
-
-<file path="routes/api.php">
-<?php
-
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
-
-Route::get('/user', function (Request $request) {
-    return $request->user();
-})->middleware('auth:sanctum');
 </file>
 
 <file path="routes/console.php">
@@ -2651,96 +3619,6 @@ Boost replaces these bootstrap instructions with guidelines tailored to the appl
 </laravel-boost-guidelines>
 </file>
 
-<file path="composer.json">
-{
-    "$schema": "https://getcomposer.org/schema.json",
-    "name": "laravel/laravel",
-    "type": "project",
-    "description": "The skeleton application for the Laravel framework.",
-    "keywords": ["laravel", "framework"],
-    "license": "MIT",
-    "require": {
-        "php": "^8.3",
-        "laravel/framework": "^13.17",
-        "laravel/sanctum": "^4.0",
-        "laravel/tinker": "^3.0"
-    },
-    "require-dev": {
-        "fakerphp/faker": "^1.23",
-        "laravel/pail": "^1.2.5",
-        "laravel/pao": "^1.0.6",
-        "laravel/pint": "^1.27",
-        "mockery/mockery": "^1.6",
-        "nunomaduro/collision": "^8.6",
-        "phpunit/phpunit": "^12.5.12"
-    },
-    "autoload": {
-        "psr-4": {
-            "App\\": "app/",
-            "Database\\Factories\\": "database/factories/",
-            "Database\\Seeders\\": "database/seeders/"
-        }
-    },
-    "autoload-dev": {
-        "psr-4": {
-            "Tests\\": "tests/"
-        }
-    },
-    "scripts": {
-        "setup": [
-            "composer install",
-            "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
-            "@php artisan key:generate",
-            "@php artisan migrate --force",
-            "npm install --ignore-scripts",
-            "npm run build"
-        ],
-        "dev": [
-            "Composer\\Config::disableProcessTimeout",
-            "@php artisan dev"
-        ],
-        "test": [
-            "@php artisan config:clear --ansi @no_additional_args",
-            "@php artisan test"
-        ],
-        "post-autoload-dump": [
-            "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
-            "@php artisan package:discover --ansi"
-        ],
-        "post-update-cmd": [
-            "@php artisan vendor:publish --tag=laravel-assets --ansi --force"
-        ],
-        "post-root-package-install": [
-            "@php -r \"file_exists('.env') || copy('.env.example', '.env');\""
-        ],
-        "post-create-project-cmd": [
-            "@php artisan key:generate --ansi",
-            "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
-            "@php artisan migrate --graceful --ansi"
-        ],
-        "pre-package-uninstall": [
-            "Illuminate\\Foundation\\ComposerScripts::prePackageUninstall"
-        ]
-    },
-    "extra": {
-        "laravel": {
-            "dont-discover": []
-        }
-    },
-    "config": {
-        "optimize-autoloader": true,
-        "preferred-install": "dist",
-        "sort-packages": true,
-        "allow-plugins": {
-            "pestphp/pest-plugin": true,
-            "php-http/discovery": true
-        }
-    },
-    "minimum-stability": "stable",
-    "prefer-stable": true
-}
-</file>
-
 <file path="package.json">
 {
     "$schema": "https://www.schemastore.org/package.json",
@@ -2888,6 +3766,417 @@ export default defineConfig({
         },
     },
 });
+</file>
+
+<file path="app/Models/User.php">
+<?php
+
+namespace App\Models;
+
+use Database\Factories\UserFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use Override;
+use Tymon\JWTAuth\Contracts\JWTSubject;
+
+#[Fillable(['name', 'email', 'password', 'role'])]
+#[Hidden(['password', 'remember_token'])]
+class User extends Authenticatable implements JWTSubject
+{
+    /** @use HasFactory<UserFactory> */
+    use HasFactory, Notifiable;
+
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+        ];
+    }
+
+    #[Override]
+    public function getJWTIdentifier(): mixed
+    {
+        return $this->getKey();
+    }
+
+    #[Override]
+    public function getJWTCustomClaims(): array
+    {
+        return [
+            'role' => $this->role,
+        ];
+    }
+    /**
+     * Koleksi media pribadi milik pengguna (ekuivalen User::$collection di Modul 3).
+     */
+    public function mediaCollection(): BelongsToMany
+    {
+        return $this->belongsToMany(Media::class, 'media_user')
+            ->withTimestamps();
+    }
+}
+</file>
+
+<file path="bootstrap/app.php">
+<?php
+
+use Illuminate\Foundation\Application;
+use App\Http\Middleware\RoleMiddleware;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__ . '/../routes/web.php',
+        api: __DIR__ . '/../routes/api.php',
+        commands: __DIR__ . '/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->alias([
+            'role' => RoleMiddleware::class,
+        ]);
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->shouldRenderJsonWhen(
+            fn(Request $request) => $request->is('api/*') || $request->expectsJson(),
+        );
+    })->create();
+</file>
+
+<file path="config/auth.php">
+<?php
+
+use App\Models\User;
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Authentication Defaults
+    |--------------------------------------------------------------------------
+    |
+    | This option defines the default authentication "guard" and password
+    | reset "broker" for your application. You may change these values
+    | as required, but they're a perfect start for most applications.
+    |
+    */
+
+    'defaults' => [
+        'guard' => env('AUTH_GUARD', 'web'),
+        'passwords' => env('AUTH_PASSWORD_BROKER', 'users'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Authentication Guards
+    |--------------------------------------------------------------------------
+    |
+    | Next, you may define every authentication guard for your application.
+    | Of course, a great default configuration has been defined for you
+    | which utilizes session storage plus the Eloquent user provider.
+    |
+    | All authentication guards have a user provider, which defines how the
+    | users are actually retrieved out of your database or other storage
+    | system used by the application. Typically, Eloquent is utilized.
+    |
+    | Supported: "session"
+    |
+    */
+
+    'guards' => [
+        'web' => [
+            'driver' => 'session',
+            'provider' => 'users',
+        ],
+        'api' => [
+            'driver' => 'jwt',
+            'provider' => 'users',
+        ]
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | User Providers
+    |--------------------------------------------------------------------------
+    |
+    | All authentication guards have a user provider, which defines how the
+    | users are actually retrieved out of your database or other storage
+    | system used by the application. Typically, Eloquent is utilized.
+    |
+    | If you have multiple user tables or models you may configure multiple
+    | providers to represent the model / table. These providers may then
+    | be assigned to any extra authentication guards you have defined.
+    |
+    | Supported: "database", "eloquent"
+    |
+    */
+
+    'providers' => [
+        'users' => [
+            'driver' => 'eloquent',
+            'model' => env('AUTH_MODEL', User::class),
+        ],
+
+        // 'users' => [
+        //     'driver' => 'database',
+        //     'table' => 'users',
+        // ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Resetting Passwords
+    |--------------------------------------------------------------------------
+    |
+    | These configuration options specify the behavior of Laravel's password
+    | reset functionality, including the table utilized for token storage
+    | and the user provider that is invoked to actually retrieve users.
+    |
+    | The expiry time is the number of minutes that each reset token will be
+    | considered valid. This security feature keeps tokens short-lived so
+    | they have less time to be guessed. You may change this as needed.
+    |
+    | The throttle setting is the number of seconds a user must wait before
+    | generating more password reset tokens. This prevents the user from
+    | quickly generating a very large amount of password reset tokens.
+    |
+    */
+
+    'passwords' => [
+        'users' => [
+            'provider' => 'users',
+            'table' => env('AUTH_PASSWORD_RESET_TOKEN_TABLE', 'password_reset_tokens'),
+            'expire' => 60,
+            'throttle' => 60,
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Password Confirmation Timeout
+    |--------------------------------------------------------------------------
+    |
+    | Here you may define the number of seconds before a password confirmation
+    | window expires and users are asked to re-enter their password via the
+    | confirmation screen. By default, the timeout lasts for three hours.
+    |
+    */
+
+    'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
+
+];
+</file>
+
+<file path="database/seeders/DatabaseSeeder.php">
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\User;
+use App\Models\Media;
+use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use Illuminate\Database\Seeder;
+
+class DatabaseSeeder extends Seeder
+{
+    use WithoutModelEvents;
+
+    /**
+     * Seed the application's database.
+     */
+    public function run(): void
+    {
+        // User::factory(10)->create();
+        $user = User::factory()->create([
+            'name' => 'Shofa',
+            'email' => 'shofa@gmail.com',
+            'password' => 'password123',
+            'role' => 'user'
+        ]);
+
+        $admin = User::factory()->create([
+            'name' => 'Admin FlipPlay',
+            'email' => 'admin@flipplay.test',
+            'password' => 'password123',
+            'role' => 'admin',
+        ]);
+
+        $frieren = Media::create([
+            'title' => 'Frieren: Beyond Journey\'s End',
+            'type' => 'Anime',
+            'format' => 'TV',
+            'genre' => 'Adventure, Drama, Fantasy',
+            'year' => 2023,
+            'average_score' => 91,
+            'episodes' => 28,
+            'cover_image' => 'https://media.kitsu.app/anime/poster_images/46474/medium.jpg',
+            'site_url' => 'https://kitsu.io/anime/sousou-no-frieren',
+            'synopsis' => 'Kisah penyihir elf setelah mengalahkan Raja Iblis.',
+        ]);
+
+        Media::create([
+            'title' => 'Berserk',
+            'type' => 'Manga',
+            'format' => 'Manga',
+            'genre' => 'Action, Dark Fantasy',
+            'year' => 1989,
+            'average_score' => 94,
+            'chapters' => 375,
+            'cover_image' => 'https://media.kitsu.app/manga/poster_images/8/medium.jpg',
+            'site_url' => 'https://kitsu.io/manga/berserk',
+            'synopsis' => 'Perjalanan Guts di dunia dark fantasy.',
+        ]);
+
+        $user->mediaCollection()->attach($frieren->id);
+    }
+}
+</file>
+
+<file path="routes/api.php">
+<?php
+
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\MediaController;
+use App\Http\Controllers\Api\UserCollectionController;
+use App\Http\Controllers\Api\UserController;
+use App\Models\User;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Route;
+
+// public routes
+Route::prefix('auth')->group(function () {
+    Route::post('register', [AuthController::class, 'register']);
+    Route::post('login', [AuthController::class, 'login']);
+});
+
+Route::get('media', [MediaController::class, 'index']);
+Route::get('media/{media}', [MediaController::class, 'show']);
+
+
+//protected routes
+Route::middleware('auth:api')->group(function () {
+    Route::prefix('auth')->group(function () {
+        Route::get('me', [AuthController::class, 'me']);
+        Route::post('logout', [AuthController::class, 'logout']);
+    });
+
+    Route::prefix('users/{user}/collection')->group(function () {
+        Route::get('/', [UserCollectionController::class, 'index']);
+        Route::post('/', [UserCollectionController::class, 'store']);
+        Route::delete('/{media}', [UserCollectionController::class, 'destroy']);
+    });
+
+
+    //creator studio
+    Route::middleware('role:admin')->group(function () {
+        Route::prefix('creator-studio')->group(function () {
+            Route::apiResource('media', MediaController::class)->parameters([
+                'media' => 'media',
+            ]);
+        });
+
+        Route::get('users', [UserController::class, 'index']);
+        Route::post('users', [UserController::class, 'store']);
+    });
+});
+</file>
+
+<file path="composer.json">
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "laravel/laravel",
+    "type": "project",
+    "description": "The skeleton application for the Laravel framework.",
+    "keywords": ["laravel", "framework"],
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "laravel/framework": "^13.17",
+        "laravel/sanctum": "^4.0",
+        "laravel/tinker": "^3.0",
+        "tymon/jwt-auth": "^2.3"
+    },
+    "require-dev": {
+        "fakerphp/faker": "^1.23",
+        "laravel/pail": "^1.2.5",
+        "laravel/pao": "^1.0.6",
+        "laravel/pint": "^1.27",
+        "mockery/mockery": "^1.6",
+        "nunomaduro/collision": "^8.6",
+        "phpunit/phpunit": "^12.5.12"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\": "app/",
+            "Database\\Factories\\": "database/factories/",
+            "Database\\Seeders\\": "database/seeders/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "setup": [
+            "composer install",
+            "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
+            "@php artisan key:generate",
+            "@php artisan migrate --force",
+            "npm install --ignore-scripts",
+            "npm run build"
+        ],
+        "dev": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php artisan dev"
+        ],
+        "test": [
+            "@php artisan config:clear --ansi @no_additional_args",
+            "@php artisan test"
+        ],
+        "post-autoload-dump": [
+            "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
+            "@php artisan package:discover --ansi"
+        ],
+        "post-update-cmd": [
+            "@php artisan vendor:publish --tag=laravel-assets --ansi --force"
+        ],
+        "post-root-package-install": [
+            "@php -r \"file_exists('.env') || copy('.env.example', '.env');\""
+        ],
+        "post-create-project-cmd": [
+            "@php artisan key:generate --ansi",
+            "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
+            "@php artisan migrate --graceful --ansi"
+        ],
+        "pre-package-uninstall": [
+            "Illuminate\\Foundation\\ComposerScripts::prePackageUninstall"
+        ]
+    },
+    "extra": {
+        "laravel": {
+            "dont-discover": []
+        }
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "preferred-install": "dist",
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true,
+            "php-http/discovery": true
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
 </file>
 
 </files>
