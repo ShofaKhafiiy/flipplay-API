@@ -24,7 +24,7 @@ class StoreMediaRequest extends FormRequest
             'episodes' => ['nullable', 'integer', 'min:1'],
             'chapters' => ['nullable', 'integer', 'min:1'],
             'cover_image' => ['nullable', 'image', 'max:2048', 'mimes:jpg,jpeg,png,webp'],
-            'site_url' => ['nullable', 'url', 'max:2048'],
+            'site_url' => ['nullable', 'url:http,https', 'max:2048'],
             'synopsis' => ['nullable', 'string'],
         ];
     }

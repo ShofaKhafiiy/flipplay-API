@@ -8,6 +8,7 @@ use App\Http\Resources\UserResource;
 use App\Models\Media;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Database\UniqueConstraintViolationException;
 
 class UserCollectionController extends Controller
 {
@@ -44,7 +45,6 @@ class UserCollectionController extends Controller
      * Menolak dengan HTTP 409 jika media sudah ada di koleksi (ekuivalen User::addMedia).
      */
     public function store(AttachMediaRequest $request, User $user): JsonResponse
-
     {
         if ($deny = $this->ensureOwnerOrAdmin($user)) {
             return $deny;
@@ -62,7 +62,14 @@ class UserCollectionController extends Controller
             ], 409);
         }
 
-        $user->mediaCollection()->attach($mediaId);
+        try {
+            $user->mediaCollection()->attach($mediaId);
+        } catch (UniqueConstraintViolationException) {
+            return response()->json([
+                'message' => 'Media ini sudah ada di dalam koleksi pengguna.',
+            ], 409);
+        }
+
         $user->load('mediaCollection')->loadCount('mediaCollection');
 
         return (new UserResource($user))
@@ -70,7 +77,6 @@ class UserCollectionController extends Controller
             ->response()
             ->setStatusCode(201);
     }
-
     /**
      * Custom Action 2: Menghapus media dari koleksi pribadi pengguna.
      */

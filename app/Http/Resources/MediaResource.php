@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\Storage;
 
 class MediaResource extends JsonResource
 {
@@ -20,7 +21,7 @@ class MediaResource extends JsonResource
         if ($this->cover_image) {
             $coverUrl = str_starts_with($this->cover_image, 'http')
                 ? $this->cover_image
-                : asset('storage/' . $this->cover_image);
+                : Storage::disk('public')->url($this->cover_image);
         }
 
         return [
@@ -34,11 +35,11 @@ class MediaResource extends JsonResource
             'episodes' => $this->episodes,
             'chapters' => $this->chapters,
             'cover_image' => $this->cover_image,
-            'cover_image_url' => $coverUrl,
+            'cover_url' => $coverUrl,
             'site_url' => $this->site_url,
             'synopsis' => $this->synopsis,
             'saved_at' => $this->whenPivotLoaded('media_user', fn() => $this->pivot->created_at?->toISOString()),
-            'collected_by' => UserResource::collection($this->whenLoaded('users')),
+            'collected_count' => $this->whenCounted("users"),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];
