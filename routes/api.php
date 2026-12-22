@@ -9,17 +9,21 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
 // public routes
-Route::prefix('auth')->group(function () {
-    Route::post('register', [AuthController::class, 'register']);
-    Route::post('login', [AuthController::class, 'login']);
-});
+Route::prefix('auth')
+    ->middleware('throttle:10,1')
+    ->group(function () {
+        Route::post('register', [AuthController::class, 'register']);
+        Route::post('login', [AuthController::class, 'login']);
+    });
 
-Route::get('media', [MediaController::class, 'index']);
-Route::get('media/{media}', [MediaController::class, 'show']);
+Route::middleware('throttle:60,1')->group(function () {
+    Route::get('media', [MediaController::class, 'index']);
+    Route::get('media/{media}', [MediaController::class, 'show']);
+});
 
 
 //protected routes
-Route::middleware('auth:api')->group(function () {
+Route::middleware(['auth:api', 'throttle:60,1'])->group(function () {
     Route::prefix('auth')->group(function () {
         Route::get('me', [AuthController::class, 'me']);
         Route::post('logout', [AuthController::class, 'logout']);
@@ -33,11 +37,13 @@ Route::middleware('auth:api')->group(function () {
 
 
     //creator studio
-    Route::middleware('role:admin')->group(function () {
+    Route::middleware(['auth:api', 'role:creator,admin'])->group(function () {
         Route::prefix('creator-studio')->group(function () {
             Route::apiResource('media', MediaController::class)->parameters([
                 'media' => 'media',
             ]);
+            // Opsional jika ingin menerima POST langsung tanpa _method=PUT dari frontend
+            Route::post('media/{media}', [MediaController::class, 'update']);
         });
 
         Route::get('users', [UserController::class, 'index']);
