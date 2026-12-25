@@ -1,82 +1,128 @@
-# FlipPlay — Fullstack JWT & Creator Studio
+# FlipPlay API (flipPlay-api)
 
-Lanjutan API FlipPlay (Demo Modul 5) menggunakan **Laravel + JWT (`tymon/jwt-auth`)** dan frontend **React + Vite**.
+## Deskripsi Singkat
+FlipPlay API adalah backend untuk aplikasi FlipPlay, katalog hiburan digital (Anime, Drama, Manga, Light Novel). Backend ini dibangun dengan **Laravel + JWT (`tymon/jwt-auth`) + MariaDB** dan menyediakan autentikasi, manajemen media Creator Studio (CRUD + upload cover), katalog publik, serta koleksi pribadi pengguna.
 
-> Catatan struktur: frontend utama berada di folder **`demoModul1/`** (React + Vite, dengan style/theme asli FlipPlay dipertahankan). Folder **`flipplay-web/`** dibiarkan sebagai cadangan referensi.
+## Langkah Instalasi, Konfigurasi, dan Cara Menjalankan
 
-## Akun Demo (Environment Local)
+### Prasyarat
+- PHP 8.2+ dan Composer
+- MariaDB/MySQL
+- Node.js + npm (untuk menjalankan frontend)
+- Git
 
-| Role      | Email                   | Password      | Akses                                                     |
-| :-------- | :---------------------- | :------------ | :-------------------------------------------------------- |
-| `user`    | `shofa@gmail.com`       | `password123` | Katalog publik & koleksi pribadi                          |
-| `creator` | `creator@flipplay.test` | `password123` | Katalog publik + **Creator Studio** (CRUD & upload cover) |
-| `admin`   | `admin@flipplay.test`   | `password123` | Seluruh fitur termasuk manajemen user                     |
-
-> Kredensial demo hanya dibuat saat `APP_ENV=local` atau `testing`.
-
-## 1. Menjalankan Backend (`flipplay-api`)
-
+### 1. Instalasi
 ```bash
-cd flipplay-api
+cd flipPlay-api
 composer install
 cp .env.example .env
 php artisan key:generate
 php artisan jwt:secret
-php artisan migrate --seed
-php artisan storage:link
-php artisan serve --host=127.0.0.1 --port=8000
 ```
 
-Pastikan di `.env` backend terisi:
+### 2. Konfigurasi `.env`
+Sesuaikan nilai berikut:
+```env
+APP_URL=http://127.0.0.1:8000
+FRONTEND_URL=http://localhost:5173
 
-- `APP_URL=http://127.0.0.1:8000`
-- `FRONTEND_URL=http://localhost:5173`
-- `FILESYSTEM_DISK=public`
+DB_CONNECTION=mariadb
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=fliplay_api
+DB_USERNAME=root
+DB_PASSWORD=
 
-## 2. Menjalankan Frontend (`demoModul1`)
+FILESYSTEM_DISK=public
+```
 
+Buat database `fliplay_api` di MariaDB/phpMyAdmin.
+
+### 3. Migrasi, Seed, dan Storage
 ```bash
-cd demoModul1
+php artisan migrate --seed
+php artisan storage:link
+```
+
+### 4. Jalankan Backend
+```bash
+php artisan serve --host=127.0.0.1 --port=8000
+```
+API tersedia di `http://127.0.0.1:8000/api`.
+
+### 5. Jalankan Frontend (opsional, untuk uji end-to-end)
+```bash
+cd ../demoModul1
 npm install
 cp .env.example .env
+# VITE_API_BASE_URL=http://127.0.0.1:8000/api
 npm run dev
 ```
 
-Buka `http://localhost:5173`. Pastikan `VITE_API_BASE_URL=http://127.0.0.1:8000/api` di `.env` frontend.
+### Akun Demo (local/testing)
+| Role | Email | Password |
+| --- | --- | --- |
+| `user` | `shofa@gmail.com` | `password123` |
+| `creator` | `creator@flipplay.test` | `password123` |
+| `admin` | `admin@flipplay.test` | `password123` |
 
-## 3. Pengujian API (Postman / Bruno)
+> Akun demo di-seed hanya saat `APP_ENV=local` atau `testing`.
 
-**Postman Collection (sesuai ketentuan):** file `FlipPlay_API.postman_collection.json` (root project).
+## Daftar Fitur dan Cara Penggunaan
 
-1. Buka **Postman** -> *Import* -> pilih `FlipPlay_API.postman_collection.json`.
-2. Pastikan variable collection `base_url` = `http://127.0.0.1:8000/api` (default sudah ada). Variable `token`/`user_id` akan terisi otomatis.
-3. Jalankan request **Auth > Login** (akun creator/user di tabel akun demo). Script test menyimpan JWT ke variable `token` (dan `user_id`).
-4. Jalankan request lain: Public (list/detail media), Creator Studio (create/update/delete + upload cover `FormData`), Collection user.
-5. Kasus negatif tersedia di folder **Negative**: `401 Unauthorized` (tanpa token), `403 Forbidden` (role user create media), `422 Unprocessable Entity` (validasi).
+### 1. Autentikasi JWT
+- **Fitur:** Register, login (mengeluarkan JWT), profil user aktif, logout (token blacklist).
+- **Endpoint:** `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`.
+- **Cara pakai:** login untuk mendapat token, lalu kirim header `Authorization: Bearer <token>` pada endpoint protected. Logout akan meng-invalidasi token.
 
-Catatan upload: Create/Update memakai **multipart/form-data**; pilih file pada field `cover_image`. Update memakai `POST` + field `_method=PUT`.
+### 2. Katalog Media Publik
+- **Fitur:** List dan detail media dapat diakses publik.
+- **Endpoint:** `GET /api/media` (opsional `?title=`), `GET /api/media/{media}`.
+- **Cara pakai:** panggil endpoint tanpa token untuk menampilkan katalog di frontend/klien API.
 
-**Alternatif (Bruno):** collection setara juga tersedia di folder `bruno/FlipPlay-API/` (environment `Local`).
+### 3. Creator Studio (CRUD Media + Upload Cover)
+- **Fitur:** Creator/admin dapat menambah, mengubah, dan menghapus media. Upload cover disimpan di disk `public` (`storage/app/public/covers`) dan diakses via `storage/` setelah `storage:link`.
+- **Endpoint:** `POST /api/creator-studio/media`, `POST /api/creator-studio/media/{media}`, `DELETE /api/creator-studio/media/{media}`.
+- **Cara pakai:** login sebagai `creator/admin`. Kirim request `multipart/form-data` dengan field media dan `cover_image` (jpg/png/webp). Untuk update file, gunakan `POST` dengan field `_method=PUT` (bukan PUT mentah) agar PHP memproses file upload.
 
-## 4. Ringkasan Endpoint API
+### 4. Koleksi Pribadi User
+- **Fitur:** User/pemilik (atau admin) dapat melihat, menambah, dan menghapus media dari koleksi pribadi. Duplikat ditolak dengan HTTP 409.
+- **Endpoint:** `GET /api/users/{user}/collection`, `POST /api/users/{user}/collection`, `DELETE /api/users/{user}/collection/{media}`.
+- **Cara pakai:** kirim JWT pemilik. Tambah koleksi dengan body JSON `{"media_id": <id>}`.
 
-| Method   | Endpoint                               | Auth   | Role              | Deskripsi                             |
-| :------- | :------------------------------------- | :----- | :---------------- | :------------------------------------ |
-| `POST`   | `/api/auth/register`                   | Publik | Guest             | Daftar akun baru (`user`)             |
-| `POST`   | `/api/auth/login`                      | Publik | Guest             | Login dan dapatkan JWT                |
-| `GET`    | `/api/auth/me`                         | JWT    | Login             | Profil user aktif                     |
-| `POST`   | `/api/auth/logout`                     | JWT    | Login             | Logout & blacklist JWT                |
-| `GET`    | `/api/media`                           | Publik | Semua             | List konten (`?title=`)               |
-| `GET`    | `/api/media/{media}`                   | Publik | Semua             | Detail konten                         |
-| `POST`   | `/api/creator-studio/media`            | JWT    | `creator`/`admin` | Tambah konten + cover                 |
-| `POST`   | `/api/creator-studio/media/{media}`    | JWT    | `creator`/`admin` | Update konten + cover (`_method=PUT`) |
-| `DELETE` | `/api/creator-studio/media/{media}`    | JWT    | `creator`/`admin` | Hapus konten                          |
-| `GET`    | `/api/users/{user}/collection`         | JWT    | Pemilik/`admin`   | List koleksi user                     |
-| `POST`   | `/api/users/{user}/collection`         | JWT    | Pemilik/`admin`   | Tambah ke koleksi                     |
-| `DELETE` | `/api/users/{user}/collection/{media}` | JWT    | Pemilik/`admin`   | Hapus dari koleksi                    |
+### 5. Kontrol Akses (Role/Ownership)
+- **Fitur:** Middleware JWT (`auth:api`) + role guard (`role:creator,admin`) + validasi kepemilikan koleksi.
+- **Cara pakai:** endpoint creator/admin menolak role `user` (403). Endpoint koleksi menolak user lain (403) dan request tanpa token (401).
 
-## Troubleshooting Cepat
+### 6. Format Respons & Validasi
+- **Fitur:** Respons JSON konsisten (`message`, `data`/resource), validasi Form Request (422 dengan error per field), dan resource API (`MediaResource`, `UserResource`).
+- **Cara pakai:** tangani kode status 200/201/401/403/404/409/422 di klien.
 
-- **Gambar cover tidak muncul (`404`):** Jalankan `php artisan storage:link` dan pastikan `APP_URL` menyertakan port `:8000`.
-- **Error CORS:** Pastikan `FRONTEND_URL` di `.env` backend sama persis dengan origin Vite (`http://localhost:5173`), lalu jalankan `php artisan config:clear`.
-- **Upload file saat edit tidak terbaca:** Gunakan `POST` + field `_method=PUT` pada `FormData`, bukan `PUT` langsung.
+## Ringkasan Endpoint
+| Method | Endpoint | Auth | Akses | Keterangan |
+| --- | --- | --- | --- | --- |
+| POST | `/api/auth/register` | Publik | Guest | Daftar akun (`user`) |
+| POST | `/api/auth/login` | Publik | Guest | Login, JWT |
+| GET | `/api/auth/me` | JWT | Login | Profil aktif |
+| POST | `/api/auth/logout` | JWT | Login | Logout/blacklist |
+| GET | `/api/media` | Publik | Semua | List media (`?title=`) |
+| GET | `/api/media/{media}` | Publik | Semua | Detail media |
+| POST | `/api/creator-studio/media` | JWT | creator/admin | Tambah media + cover |
+| POST | `/api/creator-studio/media/{media}` | JWT | creator/admin | Update (`_method=PUT`) |
+| DELETE | `/api/creator-studio/media/{media}` | JWT | creator/admin | Hapus media |
+| GET | `/api/users` | JWT | creator/admin | List user |
+| POST | `/api/users` | JWT | creator/admin | Tambah user |
+| GET | `/api/users/{user}/collection` | JWT | pemilik/admin | List koleksi |
+| POST | `/api/users/{user}/collection` | JWT | pemilik/admin | Tambah koleksi |
+| DELETE | `/api/users/{user}/collection/{media}` | JWT | pemilik/admin | Hapus koleksi |
+
+## Pengujian API
+- **Postman:** import `FlipPlay_API.postman_collection.json` (root workspace). Set `base_url=http://127.0.0.1:8000/api`, jalankan **Auth > Login** untuk auto-simpan token.
+- **Bruno:** gunakan folder `bruno/FlipPlay-API/`.
+- **Kasus negatif:** 401 tanpa token, 403 role user ke creator endpoint, 422 validasi.
+
+## Troubleshooting
+- **Cover 404:** jalankan `php artisan storage:link` dan pastikan `APP_URL` benar.
+- **CORS:** pastikan `FRONTEND_URL` sesuai origin frontend, lalu `php artisan config:clear`.
+- **Upload update gagal:** gunakan `POST` + `_method=PUT` dengan `FormData`.
+- **DB tidak sesuai phpMyAdmin:** cek `DB_CONNECTION/DB_DATABASE` di `.env` lalu `php artisan config:clear`.
