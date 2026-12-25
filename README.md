@@ -2,6 +2,10 @@
 
 Backend REST API untuk aplikasi **FlipPlay**. Dibangun dengan **Laravel 13 + JWT (`tymon/jwt-auth`) + MariaDB/MySQL** untuk autentikasi, katalog media publik, Creator Studio (CRUD + upload cover), dan koleksi pribadi user.
 
+## Repositori Terkait
+- **Backend (repo ini):** https://github.com/ShofaKhafiiy/flipplay-API
+- **Frontend (React + Vite):** https://github.com/ShofaKhafiiy/FlipPlayFrontend
+
 ## Deskripsi Singkat
 API ini menjadi sumber data utama frontend FlipPlay (`demoModul1`). Endpoint publik melayani katalog media, endpoint terproteksi JWT melayani profil/koleksi, dan endpoint creator/admin melayani manajemen konten media termasuk upload cover image ke storage publik.
 
