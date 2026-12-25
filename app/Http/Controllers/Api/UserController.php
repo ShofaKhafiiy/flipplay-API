@@ -28,7 +28,9 @@ class UserController extends Controller
      */
     public function store(StoreUserRequest $request): JsonResponse
     {
-        $user = User::create($request->validated());
+        $user = new User($request->validated());
+        $user->role = 'user';
+        $user->save();
 
         return (new UserResource($user))
             ->additional(['message' => 'Pengguna baru berhasil dibuat.'])
